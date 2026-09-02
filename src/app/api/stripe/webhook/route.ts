@@ -57,22 +57,18 @@ async function markOrderPaid(orderId: string) {
 
   const remaining = Math.max(0, listing.quantityAvailable - order.quantity);
 
-  // better-sqlite3 is a synchronous driver — the transaction callback must
-  // not be async/await internally, or drizzle throws "Transaction function
-  // cannot return a promise". (Swapping to a Postgres driver later, e.g.
-  // node-postgres, uses an async callback instead — see README.)
-  db.transaction((tx) => {
-    tx.update(orders)
+  await db.transaction(async (tx) => {
+    await tx
+      .update(orders)
       .set({ status: "PAID" })
-      .where(eq(orders.id, order.id))
-      .run();
+      .where(eq(orders.id, order.id));
 
-    tx.update(listings)
+    await tx
+      .update(listings)
       .set({
         quantityAvailable: remaining,
         status: remaining === 0 ? "SOLD_OUT" : listing.status,
       })
-      .where(eq(listings.id, listing.id))
-      .run();
+      .where(eq(listings.id, listing.id));
   });
 }

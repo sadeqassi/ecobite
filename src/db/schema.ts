@@ -1,17 +1,19 @@
 import {
-  sqliteTable,
+  pgTable,
   text,
   integer,
   real,
-} from "drizzle-orm/sqlite-core";
-import { relations, sql } from "drizzle-orm";
+  boolean,
+  timestamp,
+} from "drizzle-orm/pg-core";
+import { relations } from "drizzle-orm";
 
 // --- Users -------------------------------------------------------------
 
 export const ROLES = ["CONSUMER", "VENDOR", "ADMIN"] as const;
 export type Role = (typeof ROLES)[number];
 
-export const users = sqliteTable("users", {
+export const users = pgTable("users", {
   id: text("id")
     .primaryKey()
     .$defaultFn(() => crypto.randomUUID()),
@@ -19,16 +21,16 @@ export const users = sqliteTable("users", {
   passwordHash: text("password_hash").notNull(),
   name: text("name").notNull(),
   role: text("role", { enum: ROLES }).notNull(),
-  createdAt: integer("created_at", { mode: "timestamp" })
+  createdAt: timestamp("created_at", { mode: "date" })
     .notNull()
-    .default(sql`(unixepoch())`),
+    .defaultNow(),
 });
 
 // --- Vendor profiles -----------------------------------------------------
 // One per VENDOR user. Holds the business location used for geolocation
 // search and (later) the food-safety verification fields from FR-05.
 
-export const vendorProfiles = sqliteTable("vendor_profiles", {
+export const vendorProfiles = pgTable("vendor_profiles", {
   id: text("id")
     .primaryKey()
     .$defaultFn(() => crypto.randomUUID()),
@@ -43,10 +45,10 @@ export const vendorProfiles = sqliteTable("vendor_profiles", {
   // Placeholder for FR-05 (deferred to next pass): verification status.
   // Defaults to false so the UI/queries already branch on it correctly
   // once verification is built, without a schema migration later.
-  verified: integer("verified", { mode: "boolean" }).notNull().default(false),
-  createdAt: integer("created_at", { mode: "timestamp" })
+  verified: boolean("verified").notNull().default(false),
+  createdAt: timestamp("created_at", { mode: "date" })
     .notNull()
-    .default(sql`(unixepoch())`),
+    .defaultNow(),
 });
 
 // --- Listings ------------------------------------------------------------
@@ -59,7 +61,7 @@ export const LISTING_STATUSES = [
 ] as const;
 export type ListingStatus = (typeof LISTING_STATUSES)[number];
 
-export const listings = sqliteTable("listings", {
+export const listings = pgTable("listings", {
   id: text("id")
     .primaryKey()
     .$defaultFn(() => crypto.randomUUID()),
@@ -73,8 +75,8 @@ export const listings = sqliteTable("listings", {
   discountedPriceCents: integer("discounted_price_cents").notNull(),
   quantityTotal: integer("quantity_total").notNull(),
   quantityAvailable: integer("quantity_available").notNull(),
-  pickupStart: integer("pickup_start", { mode: "timestamp" }).notNull(),
-  pickupEnd: integer("pickup_end", { mode: "timestamp" }).notNull(),
+  pickupStart: timestamp("pickup_start", { mode: "date" }).notNull(),
+  pickupEnd: timestamp("pickup_end", { mode: "date" }).notNull(),
   // Denormalized from the vendor profile at creation time so a listing
   // query never needs to join vendor_profiles just to filter by distance.
   lat: real("lat").notNull(),
@@ -82,9 +84,9 @@ export const listings = sqliteTable("listings", {
   status: text("status", { enum: LISTING_STATUSES })
     .notNull()
     .default("ACTIVE"),
-  createdAt: integer("created_at", { mode: "timestamp" })
+  createdAt: timestamp("created_at", { mode: "date" })
     .notNull()
-    .default(sql`(unixepoch())`),
+    .defaultNow(),
 });
 
 // --- Orders ----------------------------------------------------------------
@@ -104,7 +106,7 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const PLATFORM_COMMISSION_RATE = 0.15; // BRD Section 9 — benchmark before locking in.
 
-export const orders = sqliteTable("orders", {
+export const orders = pgTable("orders", {
   id: text("id")
     .primaryKey()
     .$defaultFn(() => crypto.randomUUID()),
@@ -121,9 +123,9 @@ export const orders = sqliteTable("orders", {
   status: text("status", { enum: ORDER_STATUSES })
     .notNull()
     .default("PENDING"),
-  createdAt: integer("created_at", { mode: "timestamp" })
+  createdAt: timestamp("created_at", { mode: "date" })
     .notNull()
-    .default(sql`(unixepoch())`),
+    .defaultNow(),
 });
 
 // --- Relations -------------------------------------------------------------

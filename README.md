@@ -10,13 +10,13 @@ workflow (FR-05/06/07 in the BRD) are **not built yet** — this is the
 
 - **Next.js 16** (App Router, TypeScript, Turbopack) — chosen so one repo
   deploys to Vercel with no separate backend to host.
-- **Drizzle ORM** + **SQLite** (via `better-sqlite3`) for local dev.
+- **Drizzle ORM** + **Postgres** (via `pg`/`node-postgres`) for both local
+  dev and production — one driver, one dialect, no local/prod schema drift.
   Prisma was tried first but its CLI needs to download engine binaries
   from `binaries.prisma.sh` at install/migrate time — blocked in this
   sandbox's network, and a real risk anywhere with a locked-down
   outbound allowlist (corporate networks, some CI runners). Drizzle is
-  pure TypeScript/WASM, so it has no equivalent failure mode, and its
-  schema/query API is Postgres-compatible (see below).
+  pure TypeScript, so it has no equivalent failure mode.
 - **NextAuth v5** (Credentials provider, JWT sessions) for auth.
 - **Stripe Checkout** for payment — the platform is merchant of record
   for now; see "Vendor payouts" below for what changes when that's not
@@ -25,10 +25,15 @@ workflow (FR-05/06/07 in the BRD) are **not built yet** — this is the
 
 ## Local setup
 
+Needs a Postgres database to connect to — a free [Neon](https://neon.tech)
+project works well and needs no local install, or run one in Docker:
+`docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16`.
+
 ```bash
 npm install
 cp .env.example .env   # if you don't already have .env — see below
-npm run db:migrate     # creates dev.db and applies the schema
+# set DATABASE_URL in .env to your Postgres connection string
+npm run db:migrate     # applies the schema
 npm run db:seed        # optional: one demo vendor + listing + consumer
 npm run dev
 ```
@@ -49,7 +54,7 @@ actually there.
 
 | Variable | Required for | Notes |
 |---|---|---|
-| `DATABASE_URL` | everything | `file:./dev.db` locally. Postgres connection string in production (see below). |
+| `DATABASE_URL` | everything | A `postgresql://` connection string, same shape locally and in production. |
 | `AUTH_SECRET` | everything | Generate a real one for anything beyond local dev: `openssl rand -base64 32`. |
 | `STRIPE_SECRET_KEY` | checkout | From the [Stripe test dashboard](https://dashboard.stripe.com/test/apikeys). |
 | `STRIPE_WEBHOOK_SECRET` | checkout | From `stripe listen` (below) locally, or your webhook endpoint's settings in production. |
@@ -93,42 +98,28 @@ Per the BRD's "core marketplace loop first" scoping:
 - **Phase 2** (pantry tracker, recipe engine, EcoBite+, affiliate links)
   — out of scope per the BRD's Phase 1/Phase 2 split.
 
-## Moving to Postgres for production
+## Database notes
 
-SQLite is a deliberate local-dev choice — it's zero-config and needed no
-external service to build and test against. For production, swap to
-Postgres (Neon, Supabase, and Railway all work well alongside Vercel):
+Provision Postgres for production with Neon, Supabase, or Railway (all
+work well alongside Vercel — Neon has a one-click integration from
+Vercel's Storage tab), set `DATABASE_URL` in Vercel's project settings,
+then run `npm run db:migrate` against it once (locally, pointed at the
+production `DATABASE_URL`, or from a one-off Vercel deployment shell).
 
-1. `npm install pg && npm install -D @types/pg`
-2. In `src/db/index.ts`, replace the `better-sqlite3` driver with
-   `drizzle-orm/node-postgres`:
-   ```ts
-   import { Pool } from "pg";
-   import { drizzle } from "drizzle-orm/node-postgres";
-   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-   export const db = drizzle(pool, { schema });
-   ```
-3. In `src/db/schema.ts`, swap `drizzle-orm/sqlite-core` imports for
-   `drizzle-orm/pg-core` (`pgTable`, `text`, `integer`, `real`,
-   `boolean`, `timestamp` — note `integer(..., { mode: "timestamp" })`
-   becomes a real `timestamp()` column, and `integer(..., { mode:
-   "boolean" })` becomes `boolean()`).
-4. `drizzle.config.ts`: change `dialect` to `"postgresql"`.
-5. Set `DATABASE_URL` to your Postgres connection string, then
-   `npm run db:generate && npm run db:migrate` against it.
-6. In the Stripe webhook route (`src/app/api/stripe/webhook/route.ts`),
-   the `db.transaction((tx) => { ...; .run(); })` pattern is specific to
-   the synchronous `better-sqlite3` driver — with `node-postgres` (async),
-   go back to `await db.transaction(async (tx) => { await tx...; })`
-   without `.run()`.
+Drizzle's Postgres migrator tracks which migrations have run in a
+separate `drizzle` schema (a `drizzle.__drizzle_migrations` table), not
+in `public` alongside the app's tables. If you ever reset a dev database
+by dropping the `public` schema, drop the `drizzle` schema too, or
+`db:migrate` will see the old tracking row and silently skip re-creating
+your tables.
 
 ## Deploying
 
 - **App**: push to GitHub, import into [Vercel](https://vercel.com/new)
   — zero config needed beyond environment variables.
-- **Database**: provision Postgres (Neon/Supabase/Railway), follow
-  "Moving to Postgres" above, set `DATABASE_URL` in Vercel's project
-  settings.
+- **Database**: provision Postgres (Neon/Supabase/Railway) and set
+  `DATABASE_URL` in Vercel's project settings — see "Database notes"
+  above.
 - **Stripe webhook**: in the Stripe dashboard, add a production webhook
   endpoint pointing at `https://<your-domain>/api/stripe/webhook` for
   the `checkout.session.completed` event, and set the resulting signing
