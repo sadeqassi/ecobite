@@ -1,36 +1,163 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# EcoBite
 
-## Getting Started
+Phase 1 core marketplace loop, per the BRD (v2.1): vendor and consumer
+accounts, surplus listings, geolocation-based browsing, and Stripe
+checkout. Vendor verification, ratings & reviews, and the dispute
+workflow (FR-05/06/07 in the BRD) are **not built yet** — this is the
+"core marketplace loop first" pass; those are the next slice of work.
 
-First, run the development server:
+## Stack
+
+- **Next.js 16** (App Router, TypeScript, Turbopack) — chosen so one repo
+  deploys to Vercel with no separate backend to host.
+- **Drizzle ORM** + **SQLite** (via `better-sqlite3`) for local dev.
+  Prisma was tried first but its CLI needs to download engine binaries
+  from `binaries.prisma.sh` at install/migrate time — blocked in this
+  sandbox's network, and a real risk anywhere with a locked-down
+  outbound allowlist (corporate networks, some CI runners). Drizzle is
+  pure TypeScript/WASM, so it has no equivalent failure mode, and its
+  schema/query API is Postgres-compatible (see below).
+- **NextAuth v5** (Credentials provider, JWT sessions) for auth.
+- **Stripe Checkout** for payment — the platform is merchant of record
+  for now; see "Vendor payouts" below for what changes when that's not
+  good enough anymore.
+- **Tailwind CSS v4** for styling.
+
+## Local setup
 
 ```bash
+npm install
+cp .env.example .env   # if you don't already have .env — see below
+npm run db:migrate     # creates dev.db and applies the schema
+npm run db:seed        # optional: one demo vendor + listing + consumer
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000. The seed script (if you ran it) creates:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- Vendor: `vendor@demo.ecobite` / `password123` (a listing already posted)
+- Consumer: `consumer@demo.ecobite` / `password123`
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Demo listing coordinates are San Francisco's Ferry Building
+(37.7955, -122.3937) — use those coordinates (or a location near them)
+when testing "Use my current location" on `/browse` if you're not
+actually there.
 
-## Learn More
+### Environment variables
 
-To learn more about Next.js, take a look at the following resources:
+`.env` (already present with working local defaults except Stripe):
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Variable | Required for | Notes |
+|---|---|---|
+| `DATABASE_URL` | everything | `file:./dev.db` locally. Postgres connection string in production (see below). |
+| `AUTH_SECRET` | everything | Generate a real one for anything beyond local dev: `openssl rand -base64 32`. |
+| `STRIPE_SECRET_KEY` | checkout | From the [Stripe test dashboard](https://dashboard.stripe.com/test/apikeys). |
+| `STRIPE_WEBHOOK_SECRET` | checkout | From `stripe listen` (below) locally, or your webhook endpoint's settings in production. |
+| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | — | Not currently used (Checkout redirects server-side) but included for a future embedded/Elements flow. |
+| `NEXT_PUBLIC_APP_URL` | checkout | Used to build Stripe's success/cancel redirect URLs. |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### Testing the Stripe checkout flow locally
 
-## Deploy on Vercel
+Browsing and vendor listing management work with no Stripe keys at all.
+To exercise an actual purchase:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+1. Get test-mode keys from the [Stripe dashboard](https://dashboard.stripe.com/test/apikeys), set `STRIPE_SECRET_KEY`.
+2. Install the [Stripe CLI](https://docs.stripe.com/stripe-cli), then:
+   ```bash
+   stripe listen --forward-to localhost:3000/api/stripe/webhook
+   ```
+   This prints a `whsec_...` value — set it as `STRIPE_WEBHOOK_SECRET`.
+3. Restart `npm run dev`, log in as a consumer, buy a listing, pay with
+   Stripe's [test card](https://docs.stripe.com/testing) `4242 4242 4242 4242`.
+4. The webhook marks the order `PAID` and decrements the listing's
+   available quantity — confirm in the vendor dashboard.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## What's deliberately not built yet
+
+Per the BRD's "core marketplace loop first" scoping:
+
+- **Vendor payouts.** Stripe Checkout currently charges the consumer with
+  the platform as merchant of record; the vendor's cut is tracked in
+  `orders.amountCents - orders.commissionCents` but not actually paid
+  out. Real payouts need [Stripe Connect](https://docs.stripe.com/connect)
+  (Standard or Express accounts) — vendors onboard a Connect account at
+  signup, and Checkout Sessions get `payment_intent_data.transfer_data`
+  pointing at it. This is a real scope of work, not a config flag — plan
+  a follow-up pass for it before taking real vendor payments.
+- **FR-05 Vendor verification** (business license / food-handler cert
+  upload + review) — the `vendor_profiles.verified` column exists and
+  defaults to `false` so nothing needs a migration when this is built,
+  but there's no UI or review flow yet.
+- **FR-06 Ratings & reviews** and **FR-07 Dispute resolution** — no
+  tables or UI yet.
+- **Phase 2** (pantry tracker, recipe engine, EcoBite+, affiliate links)
+  — out of scope per the BRD's Phase 1/Phase 2 split.
+
+## Moving to Postgres for production
+
+SQLite is a deliberate local-dev choice — it's zero-config and needed no
+external service to build and test against. For production, swap to
+Postgres (Neon, Supabase, and Railway all work well alongside Vercel):
+
+1. `npm install pg && npm install -D @types/pg`
+2. In `src/db/index.ts`, replace the `better-sqlite3` driver with
+   `drizzle-orm/node-postgres`:
+   ```ts
+   import { Pool } from "pg";
+   import { drizzle } from "drizzle-orm/node-postgres";
+   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+   export const db = drizzle(pool, { schema });
+   ```
+3. In `src/db/schema.ts`, swap `drizzle-orm/sqlite-core` imports for
+   `drizzle-orm/pg-core` (`pgTable`, `text`, `integer`, `real`,
+   `boolean`, `timestamp` — note `integer(..., { mode: "timestamp" })`
+   becomes a real `timestamp()` column, and `integer(..., { mode:
+   "boolean" })` becomes `boolean()`).
+4. `drizzle.config.ts`: change `dialect` to `"postgresql"`.
+5. Set `DATABASE_URL` to your Postgres connection string, then
+   `npm run db:generate && npm run db:migrate` against it.
+6. In the Stripe webhook route (`src/app/api/stripe/webhook/route.ts`),
+   the `db.transaction((tx) => { ...; .run(); })` pattern is specific to
+   the synchronous `better-sqlite3` driver — with `node-postgres` (async),
+   go back to `await db.transaction(async (tx) => { await tx...; })`
+   without `.run()`.
+
+## Deploying
+
+- **App**: push to GitHub, import into [Vercel](https://vercel.com/new)
+  — zero config needed beyond environment variables.
+- **Database**: provision Postgres (Neon/Supabase/Railway), follow
+  "Moving to Postgres" above, set `DATABASE_URL` in Vercel's project
+  settings.
+- **Stripe webhook**: in the Stripe dashboard, add a production webhook
+  endpoint pointing at `https://<your-domain>/api/stripe/webhook` for
+  the `checkout.session.completed` event, and set the resulting signing
+  secret as `STRIPE_WEBHOOK_SECRET` in Vercel.
+- **`AUTH_SECRET`**: generate a fresh one for production
+  (`openssl rand -base64 32`) — don't reuse the local-dev value in `.env`.
+
+## Project structure
+
+```
+src/
+  app/                  # routes (App Router)
+    browse/             # consumer geolocation feed
+    listings/[id]/      # listing detail + buy form
+    vendor/             # vendor dashboard + new-listing form
+    login/, signup/     # auth pages
+    api/auth/, api/stripe/webhook/
+  components/           # shared UI (Nav)
+  db/
+    schema.ts           # Drizzle schema + relations
+    index.ts            # DB client
+  lib/
+    actions/            # Server Actions (auth, listings, checkout)
+    auth.ts              # NextAuth config
+    queries.ts            # geolocation listing search
+    geo.ts, format.ts, validation.ts, stripe.ts
+proxy.ts                # route protection (Next 16's replacement for middleware.ts)
+scripts/
+  migrate.mjs           # applies drizzle/ migrations to dev.db
+  seed.ts               # demo data
+drizzle/                # generated SQL migrations
+```
