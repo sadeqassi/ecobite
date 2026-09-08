@@ -116,9 +116,16 @@ database with no replication or backups, meant for working on this repo
 on one machine, not for anything real. Provision Postgres for production
 with Neon, Supabase, or Railway (all
 work well alongside Vercel — Neon has a one-click integration from
-Vercel's Storage tab), set `DATABASE_URL` in Vercel's project settings,
-then run `npm run db:migrate` against it once (locally, pointed at the
-production `DATABASE_URL`, or from a one-off Vercel deployment shell).
+Vercel's Storage tab), then set `DATABASE_URL` in Vercel's project
+settings (the Neon integration does this for you automatically).
+
+Migrations run automatically on every Vercel deploy: `package.json`'s
+`vercel-build` script (Vercel uses this instead of `build` when it's
+present) runs `db:migrate` then the idempotent `db:seed` before `next
+build`, so a fresh production database gets its schema — and the demo
+account — the first time you deploy, with no manual migration step.
+Run `npm run db:migrate` by hand only for a database Vercel isn't
+building against (e.g. testing migrations locally before pushing).
 
 Drizzle's Postgres migrator tracks which migrations have run in a
 separate `drizzle` schema (a `drizzle.__drizzle_migrations` table), not
