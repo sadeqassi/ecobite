@@ -45,3 +45,6 @@ next-env.d.ts
 # in /drizzle ARE committed, they're the source of truth for schema
 # history, not a build artifact
 /.pglite-data
+
+# run-local.sh output log
+run-local.log
