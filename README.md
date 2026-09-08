@@ -25,18 +25,29 @@ workflow (FR-05/06/07 in the BRD) are **not built yet** — this is the
 
 ## Local setup
 
-Needs a Postgres database to connect to — a free [Neon](https://neon.tech)
-project works well and needs no local install, or run one in Docker:
-`docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16`.
+Needs a Postgres database to connect to. Easiest zero-install option —
+a real embedded Postgres ([PGlite](https://pglite.dev)) that runs as a
+plain Node process on `localhost:5432`, no Docker/Homebrew/admin rights
+needed:
 
 ```bash
 npm install
-cp .env.example .env   # if you don't already have .env — see below
-# set DATABASE_URL in .env to your Postgres connection string
-npm run db:migrate     # applies the schema
-npm run db:seed        # optional: one demo vendor + listing + consumer
+cp .env.example .env    # if you don't already have .env — see below
+npm run db:local         # leave running in its own terminal tab
+```
+
+Then in another terminal tab:
+
+```bash
+npm run db:migrate      # applies the schema
+npm run db:seed         # optional: one demo vendor + listing + consumer
 npm run dev
 ```
+
+(A free [Neon](https://neon.tech) project or a real local Postgres —
+`docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16`
+— work too; just point `DATABASE_URL` at either instead of running
+`db:local`.)
 
 Open http://localhost:3000. The seed script (if you ran it) creates:
 
@@ -100,7 +111,10 @@ Per the BRD's "core marketplace loop first" scoping:
 
 ## Database notes
 
-Provision Postgres for production with Neon, Supabase, or Railway (all
+`npm run db:local` (PGlite) is dev-only — it's a single-process embedded
+database with no replication or backups, meant for working on this repo
+on one machine, not for anything real. Provision Postgres for production
+with Neon, Supabase, or Railway (all
 work well alongside Vercel — Neon has a one-click integration from
 Vercel's Storage tab), set `DATABASE_URL` in Vercel's project settings,
 then run `npm run db:migrate` against it once (locally, pointed at the
