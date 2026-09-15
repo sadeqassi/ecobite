@@ -1,8 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import Stripe from "stripe";
 import { db } from "@/db";
-import { listings, orders } from "@/db/schema";
+import { orders } from "@/db/schema";
 import { getStripe } from "@/lib/stripe";
+import { releaseOrderReservation } from "@/lib/inventory";
 
 // Stripe webhooks must be verified with the *raw* request body — do not
 // call request.json() here, the signature check needs the exact bytes
@@ -31,44 +32,31 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid signature" }, { status: 400 });
   }
 
-  if (event.type === "checkout.session.completed") {
-    const session = event.data.object as Stripe.Checkout.Session;
-    const orderId = session.metadata?.orderId;
-    if (orderId) {
-      await markOrderPaid(orderId);
-    }
+  const session = event.data.object as Stripe.Checkout.Session;
+  const orderId = session.metadata?.orderId;
+
+  if (event.type === "checkout.session.completed" && orderId) {
+    await markOrderPaid(orderId);
+  } else if (event.type === "checkout.session.expired" && orderId) {
+    // A checkout that never completed (abandoned, or the consumer just
+    // never came back) — give the reserved stock back rather than
+    // stranding it as permanently sold. Requires this event type to be
+    // subscribed on the webhook endpoint in the Stripe dashboard, in
+    // addition to checkout.session.completed.
+    await releaseOrderReservation(orderId);
   }
 
   return Response.json({ received: true });
 }
 
 async function markOrderPaid(orderId: string) {
-  const order = await db.query.orders.findFirst({
-    where: eq(orders.id, orderId),
-  });
-  // Idempotent: Stripe retries webhooks, so a repeat delivery for an
-  // already-settled order is a no-op, not an error.
-  if (!order || order.status !== "PENDING") return;
-
-  const listing = await db.query.listings.findFirst({
-    where: eq(listings.id, order.listingId),
-  });
-  if (!listing) return;
-
-  const remaining = Math.max(0, listing.quantityAvailable - order.quantity);
-
-  await db.transaction(async (tx) => {
-    await tx
-      .update(orders)
-      .set({ status: "PAID" })
-      .where(eq(orders.id, order.id));
-
-    await tx
-      .update(listings)
-      .set({
-        quantityAvailable: remaining,
-        status: remaining === 0 ? "SOLD_OUT" : listing.status,
-      })
-      .where(eq(listings.id, listing.id));
-  });
+  // Idempotent: Stripe retries webhook deliveries, so a repeat delivery
+  // for an already-settled order is a no-op, not an error. Inventory was
+  // already reserved atomically at checkout time (see
+  // src/lib/inventory.ts), so paying just flips the order's own status —
+  // there's no listing math to redo here, and nothing to race on.
+  await db
+    .update(orders)
+    .set({ status: "PAID" })
+    .where(and(eq(orders.id, orderId), eq(orders.status, "PENDING")));
 }
