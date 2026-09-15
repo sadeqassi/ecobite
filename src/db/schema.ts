@@ -7,8 +7,19 @@ import {
   timestamp,
   index,
   jsonb,
+  customType,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
+
+// bytea — the verification documents are stored directly in Postgres
+// rather than a third-party object store, which is why this whole feature
+// needs zero new provisioning/env vars. Fine at pilot scale (a license and
+// a cert per vendor, size-capped at upload time in the server action).
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 // --- Users -------------------------------------------------------------
 
@@ -30,7 +41,16 @@ export const users = pgTable("users", {
 
 // --- Vendor profiles -----------------------------------------------------
 // One per VENDOR user. Holds the business location used for geolocation
-// search and (later) the food-safety verification fields from FR-05.
+// search and the food-safety verification fields from FR-05.
+
+export const VENDOR_VERIFICATION_STATUSES = [
+  "UNSUBMITTED",
+  "PENDING",
+  "APPROVED",
+  "REJECTED",
+] as const;
+export type VendorVerificationStatus =
+  (typeof VENDOR_VERIFICATION_STATUSES)[number];
 
 export const vendorProfiles = pgTable("vendor_profiles", {
   id: text("id")
@@ -44,10 +64,22 @@ export const vendorProfiles = pgTable("vendor_profiles", {
   address: text("address").notNull(),
   lat: real("lat").notNull(),
   lng: real("lng").notNull(),
-  // Placeholder for FR-05 (deferred to next pass): verification status.
-  // Defaults to false so the UI/queries already branch on it correctly
-  // once verification is built, without a schema migration later.
+  // `verified` is the simple flag the rest of the app reads (e.g. a future
+  // "verified" badge). `verificationStatus` is the workflow state behind
+  // it — the two are kept in sync by the admin approve/reject actions
+  // rather than one being derived from the other at read time.
   verified: boolean("verified").notNull().default(false),
+  verificationStatus: text("verification_status", {
+    enum: VENDOR_VERIFICATION_STATUSES,
+  })
+    .notNull()
+    .default("UNSUBMITTED"),
+  // Set by an admin on reject, shown back to the vendor so they know what
+  // to fix before resubmitting. Cleared on every new submission.
+  verificationNote: text("verification_note"),
+  verificationReviewedAt: timestamp("verification_reviewed_at", {
+    mode: "date",
+  }),
   createdAt: timestamp("created_at", { mode: "date" })
     .notNull()
     .defaultNow(),
@@ -171,6 +203,38 @@ export const paymentEvents = pgTable("payment_events", {
   index("payment_events_order_id_idx").on(table.orderId),
 ]);
 
+// --- Vendor verification documents ---------------------------------------
+// Uploaded at submission time, reviewed by an admin on the verification
+// queue. Not in /public and not served by a static path — every read goes
+// through a short-lived signed URL (see src/lib/document-signing.ts) so a
+// license or cert is only ever reachable via a freshly-issued, expiring
+// link, never a guessable or permanent one.
+
+export const VENDOR_DOCUMENT_KINDS = [
+  "BUSINESS_LICENSE",
+  "FOOD_HANDLER_CERT",
+] as const;
+export type VendorDocumentKind = (typeof VENDOR_DOCUMENT_KINDS)[number];
+
+export const vendorDocuments = pgTable("vendor_documents", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  vendorProfileId: text("vendor_profile_id")
+    .notNull()
+    .references(() => vendorProfiles.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: VENDOR_DOCUMENT_KINDS }).notNull(),
+  fileName: text("file_name").notNull(),
+  mimeType: text("mime_type").notNull(),
+  fileSizeBytes: integer("file_size_bytes").notNull(),
+  data: bytea("data").notNull(),
+  uploadedAt: timestamp("uploaded_at", { mode: "date" })
+    .notNull()
+    .defaultNow(),
+}, (table) => [
+  index("vendor_documents_vendor_profile_id_idx").on(table.vendorProfileId),
+]);
+
 // --- Relations -------------------------------------------------------------
 // Drizzle's relational query API (db.query.x.findMany({ with: {...} }))
 // needs these declared explicitly; they don't affect the SQL schema itself.
@@ -191,6 +255,17 @@ export const vendorProfilesRelations = relations(
       references: [users.id],
     }),
     listings: many(listings),
+    documents: many(vendorDocuments),
+  }),
+);
+
+export const vendorDocumentsRelations = relations(
+  vendorDocuments,
+  ({ one }) => ({
+    vendorProfile: one(vendorProfiles, {
+      fields: [vendorDocuments.vendorProfileId],
+      references: [vendorProfiles.id],
+    }),
   }),
 );
 

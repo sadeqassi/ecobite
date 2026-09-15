@@ -4,23 +4,9 @@ import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { listings, vendorProfiles } from "@/db/schema";
-import { auth } from "@/lib/auth";
+import { listings } from "@/db/schema";
 import { listingSchema } from "@/lib/validation";
-
-async function requireVendorProfile() {
-  const session = await auth();
-  if (!session?.user || session.user.role !== "VENDOR") {
-    throw new Error("Only vendor accounts can manage listings");
-  }
-  const profile = await db.query.vendorProfiles.findFirst({
-    where: eq(vendorProfiles.userId, session.user.id),
-  });
-  if (!profile) {
-    throw new Error("Vendor profile not found for this account");
-  }
-  return profile;
-}
+import { requireVendorProfile } from "@/lib/vendor";
 
 export async function createListingAction(
   _prevState: { error: string } | null,

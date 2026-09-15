@@ -42,6 +42,12 @@ export default async function VendorDashboard() {
             {profile.businessName}
           </h1>
           <p className="text-sm text-neutral-500">{profile.address}</p>
+          <Link
+            href="/vendor/verification"
+            className="mt-1 inline-block text-xs font-medium text-neutral-500 underline"
+          >
+            Verification: {verificationStatusLabels[profile.verificationStatus]}
+          </Link>
         </div>
         <Link
           href="/vendor/listings/new"
@@ -112,6 +118,13 @@ export default async function VendorDashboard() {
     </div>
   );
 }
+
+const verificationStatusLabels: Record<string, string> = {
+  UNSUBMITTED: "not submitted",
+  PENDING: "pending review",
+  APPROVED: "verified ✓",
+  REJECTED: "needs changes",
+};
 
 const statusStyles: Record<string, string> = {
   ACTIVE: "bg-green-100 text-green-800",
