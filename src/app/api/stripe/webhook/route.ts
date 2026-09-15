@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import Stripe from "stripe";
 import { db } from "@/db";
-import { orders } from "@/db/schema";
+import { orders, paymentEvents } from "@/db/schema";
 import { getStripe } from "@/lib/stripe";
 import { releaseOrderReservation } from "@/lib/inventory";
 
@@ -34,6 +34,20 @@ export async function POST(request: Request) {
 
   const session = event.data.object as Stripe.Checkout.Session;
   const orderId = session.metadata?.orderId;
+
+  // Log every delivery before acting on it — this is the audit/replay
+  // trail, separate from (and not a substitute for) the idempotency
+  // guards below. stripeEventId is unique, so a retried delivery for an
+  // event we've already logged is a harmless no-op insert.
+  await db
+    .insert(paymentEvents)
+    .values({
+      stripeEventId: event.id,
+      eventType: event.type,
+      orderId: orderId ?? null,
+      payload: event as unknown as Record<string, unknown>,
+    })
+    .onConflictDoNothing({ target: paymentEvents.stripeEventId });
 
   if (event.type === "checkout.session.completed" && orderId) {
     await markOrderPaid(orderId);

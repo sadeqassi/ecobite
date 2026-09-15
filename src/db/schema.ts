@@ -5,6 +5,8 @@ import {
   real,
   boolean,
   timestamp,
+  index,
+  jsonb,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 
@@ -87,7 +89,13 @@ export const listings = pgTable("listings", {
   createdAt: timestamp("created_at", { mode: "date" })
     .notNull()
     .defaultNow(),
-});
+}, (table) => [
+  // Covers the browse-by-location query (bounding box + only ACTIVE
+  // listings) — without this every browse was a sequential scan.
+  index("listings_lat_lng_status_idx").on(table.lat, table.lng, table.status),
+  // A vendor's own listings page filters on vendorId alone.
+  index("listings_vendor_id_idx").on(table.vendorId),
+]);
 
 // --- Orders ----------------------------------------------------------------
 // One order = one Stripe Checkout Session for one listing. MVP is single
@@ -126,7 +134,42 @@ export const orders = pgTable("orders", {
   createdAt: timestamp("created_at", { mode: "date" })
     .notNull()
     .defaultNow(),
-});
+}, (table) => [
+  // A listing's order history and a consumer's order history are each
+  // queried independently, so these are separate single-column indexes
+  // rather than one composite that would only serve one direction well.
+  index("orders_listing_id_idx").on(table.listingId),
+  index("orders_consumer_id_idx").on(table.consumerId),
+]);
+
+// --- Payment events -----------------------------------------------------
+// Raw, append-only log of every Stripe webhook delivery received. The
+// webhook handler is already idempotent via order.status guards — this
+// table isn't what makes it safe, it's what makes it debuggable: a place
+// to audit or replay from if an order ever ends up in an unexpected state,
+// without needing to go spelunking in the Stripe dashboard.
+
+export const paymentEvents = pgTable("payment_events", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  // Stripe's own event id (evt_...) — unique, so a duplicate webhook
+  // delivery (Stripe retries on a non-2xx response) is a harmless no-op
+  // insert conflict rather than a second row.
+  stripeEventId: text("stripe_event_id").notNull().unique(),
+  eventType: text("event_type").notNull(),
+  orderId: text("order_id").references(() => orders.id, {
+    onDelete: "set null",
+  }),
+  // The full event payload, as Stripe sent it — this is the audit trail;
+  // everything else on this row is just an indexed shortcut into it.
+  payload: jsonb("payload").notNull(),
+  createdAt: timestamp("created_at", { mode: "date" })
+    .notNull()
+    .defaultNow(),
+}, (table) => [
+  index("payment_events_order_id_idx").on(table.orderId),
+]);
 
 // --- Relations -------------------------------------------------------------
 // Drizzle's relational query API (db.query.x.findMany({ with: {...} }))
