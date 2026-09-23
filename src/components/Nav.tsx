@@ -43,6 +43,18 @@ export default async function Nav() {
               <Link href="/browse" className="text-neutral-600">
                 Browse
               </Link>
+              <Link href="/orders" className="text-neutral-600">
+                Orders
+              </Link>
+              <SignOutButton />
+            </>
+          )}
+
+          {session?.user?.role === "ADMIN" && (
+            <>
+              <Link href="/admin" className="text-neutral-600">
+                Admin
+              </Link>
               <SignOutButton />
             </>
           )}

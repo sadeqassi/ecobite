@@ -8,8 +8,9 @@ import {
   index,
   jsonb,
   customType,
+  check,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 // bytea — the verification documents are stored directly in Postgres
 // rather than a third-party object store, which is why this whole feature
@@ -235,6 +236,124 @@ export const vendorDocuments = pgTable("vendor_documents", {
   index("vendor_documents_vendor_profile_id_idx").on(table.vendorProfileId),
 ]);
 
+// --- Reviews --------------------------------------------------------------
+// Verified-purchase only: a review requires a FULFILLED order (the
+// consumer actually picked up), and orderId is unique — one review per
+// order, not per vendor, so there's no way to leave a second review for
+// the same pickup. Vendors can't delete reviews; only an admin can hide
+// one (status), which keeps the history rather than losing it.
+
+export const REVIEW_STATUSES = ["PUBLISHED", "HIDDEN"] as const;
+export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+
+export const reviews = pgTable("reviews", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  orderId: text("order_id")
+    .notNull()
+    .unique()
+    .references(() => orders.id, { onDelete: "cascade" }),
+  // Denormalized from the order at write time (same pattern as
+  // listings.lat/lng from vendor_profiles) so "show this vendor's
+  // reviews" never needs to join through orders + listings.
+  vendorProfileId: text("vendor_profile_id")
+    .notNull()
+    .references(() => vendorProfiles.id, { onDelete: "cascade" }),
+  consumerId: text("consumer_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  rating: integer("rating").notNull(),
+  comment: text("comment"),
+  status: text("status", { enum: REVIEW_STATUSES })
+    .notNull()
+    .default("PUBLISHED"),
+  createdAt: timestamp("created_at", { mode: "date" })
+    .notNull()
+    .defaultNow(),
+}, (table) => [
+  index("reviews_vendor_profile_id_idx").on(table.vendorProfileId),
+  check("reviews_rating_range", sql`${table.rating} >= 1 AND ${table.rating} <= 5`),
+]);
+
+// --- Disputes ---------------------------------------------------------------
+// Filed by the consumer against their own order — a no-show, wrong items,
+// or a vendor that was closed at pickup time. Resolved by an admin, never
+// by the vendor, and never by silently rewriting order.status.
+
+export const DISPUTE_REASONS = [
+  "NO_SHOW",
+  "WRONG_ITEMS",
+  "VENDOR_CLOSED",
+  "OTHER",
+] as const;
+export type DisputeReason = (typeof DISPUTE_REASONS)[number];
+
+export const DISPUTE_STATUSES = ["OPEN", "RESOLVED", "DISMISSED"] as const;
+export type DisputeStatus = (typeof DISPUTE_STATUSES)[number];
+
+export const disputes = pgTable("disputes", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  orderId: text("order_id")
+    .notNull()
+    .references(() => orders.id, { onDelete: "cascade" }),
+  consumerId: text("consumer_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  reason: text("reason", { enum: DISPUTE_REASONS }).notNull(),
+  description: text("description").notNull(),
+  status: text("status", { enum: DISPUTE_STATUSES }).notNull().default("OPEN"),
+  // Set by whichever admin resolves or dismisses it — shown back to the
+  // consumer, same pattern as a rejected vendor verification note.
+  resolutionNote: text("resolution_note"),
+  resolvedAt: timestamp("resolved_at", { mode: "date" }),
+  createdAt: timestamp("created_at", { mode: "date" })
+    .notNull()
+    .defaultNow(),
+}, (table) => [
+  index("disputes_order_id_idx").on(table.orderId),
+  index("disputes_status_idx").on(table.status),
+]);
+
+// --- Notification log -------------------------------------------------------
+// One row per email attempt. Doubles as the dedupe key for pickup
+// reminders (never send a second reminder for the same order) and as an
+// honest audit trail when no email provider is configured yet — see
+// src/lib/email.ts.
+
+export const NOTIFICATION_KINDS = [
+  "ORDER_PAID",
+  "PICKUP_REMINDER",
+  "PAYOUT_COMPLETED",
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+export const NOTIFICATION_STATUSES = [
+  "SENT",
+  "SKIPPED_NO_PROVIDER",
+  "FAILED",
+] as const;
+export type NotificationLogStatus = (typeof NOTIFICATION_STATUSES)[number];
+
+export const notificationLog = pgTable("notification_log", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  orderId: text("order_id").references(() => orders.id, {
+    onDelete: "set null",
+  }),
+  recipientEmail: text("recipient_email").notNull(),
+  kind: text("kind", { enum: NOTIFICATION_KINDS }).notNull(),
+  status: text("status", { enum: NOTIFICATION_STATUSES }).notNull(),
+  createdAt: timestamp("created_at", { mode: "date" })
+    .notNull()
+    .defaultNow(),
+}, (table) => [
+  index("notification_log_order_id_kind_idx").on(table.orderId, table.kind),
+]);
+
 // --- Relations -------------------------------------------------------------
 // Drizzle's relational query API (db.query.x.findMany({ with: {...} }))
 // needs these declared explicitly; they don't affect the SQL schema itself.
@@ -256,6 +375,7 @@ export const vendorProfilesRelations = relations(
     }),
     listings: many(listings),
     documents: many(vendorDocuments),
+    reviews: many(reviews),
   }),
 );
 
@@ -277,13 +397,44 @@ export const listingsRelations = relations(listings, ({ one, many }) => ({
   orders: many(orders),
 }));
 
-export const ordersRelations = relations(orders, ({ one }) => ({
+export const ordersRelations = relations(orders, ({ one, many }) => ({
   listing: one(listings, {
     fields: [orders.listingId],
     references: [listings.id],
   }),
   consumer: one(users, {
     fields: [orders.consumerId],
+    references: [users.id],
+  }),
+  review: one(reviews, {
+    fields: [orders.id],
+    references: [reviews.orderId],
+  }),
+  disputes: many(disputes),
+}));
+
+export const reviewsRelations = relations(reviews, ({ one }) => ({
+  order: one(orders, {
+    fields: [reviews.orderId],
+    references: [orders.id],
+  }),
+  vendorProfile: one(vendorProfiles, {
+    fields: [reviews.vendorProfileId],
+    references: [vendorProfiles.id],
+  }),
+  consumer: one(users, {
+    fields: [reviews.consumerId],
+    references: [users.id],
+  }),
+}));
+
+export const disputesRelations = relations(disputes, ({ one }) => ({
+  order: one(orders, {
+    fields: [disputes.orderId],
+    references: [orders.id],
+  }),
+  consumer: one(users, {
+    fields: [disputes.consumerId],
     references: [users.id],
   }),
 }));

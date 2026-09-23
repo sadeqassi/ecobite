@@ -4,6 +4,8 @@ import { db } from "@/db";
 import { orders, paymentEvents } from "@/db/schema";
 import { getStripe } from "@/lib/stripe";
 import { releaseOrderReservation } from "@/lib/inventory";
+import { sendOrderPaidEmail } from "@/lib/email";
+import { formatWindow } from "@/lib/format";
 
 // Stripe webhooks must be verified with the *raw* request body — do not
 // call request.json() here, the signature check needs the exact bytes
@@ -69,8 +71,32 @@ async function markOrderPaid(orderId: string) {
   // already reserved atomically at checkout time (see
   // src/lib/inventory.ts), so paying just flips the order's own status —
   // there's no listing math to redo here, and nothing to race on.
-  await db
+  const [updated] = await db
     .update(orders)
     .set({ status: "PAID" })
-    .where(and(eq(orders.id, orderId), eq(orders.status, "PENDING")));
+    .where(and(eq(orders.id, orderId), eq(orders.status, "PENDING")))
+    .returning();
+
+  // Only the delivery that actually flipped PENDING -> PAID sends the
+  // email — a retried delivery for an order already marked PAID hits the
+  // WHERE guard above, `updated` is undefined, and nothing double-sends.
+  if (!updated) return;
+
+  const full = await db.query.orders.findFirst({
+    where: eq(orders.id, orderId),
+    with: {
+      consumer: true,
+      listing: { with: { vendor: true } },
+    },
+  });
+  if (!full) return;
+
+  await sendOrderPaidEmail({
+    to: full.consumer.email,
+    orderId: full.id,
+    listingTitle: full.listing.title,
+    vendorName: full.listing.vendor.businessName,
+    vendorAddress: full.listing.vendor.address,
+    pickupWindow: formatWindow(full.listing.pickupStart, full.listing.pickupEnd),
+  });
 }

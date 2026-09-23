@@ -21,6 +21,17 @@ export default async function ListingDetailPage({
   });
   if (!listing) notFound();
 
+  const vendorReviews = await db.query.reviews.findMany({
+    where: (r, { and, eq }) =>
+      and(eq(r.vendorProfileId, listing.vendorId), eq(r.status, "PUBLISHED")),
+    orderBy: (r, { desc }) => [desc(r.createdAt)],
+  });
+  const avgRating =
+    vendorReviews.length > 0
+      ? vendorReviews.reduce((sum, r) => sum + r.rating, 0) / vendorReviews.length
+      : null;
+  const recentReviews = vendorReviews.slice(0, 5);
+
   const canBuy =
     listing.status === "ACTIVE" &&
     listing.quantityAvailable > 0 &&
@@ -46,6 +57,12 @@ export default async function ListingDetailPage({
       </h1>
       <p className="mt-1 text-sm text-neutral-500">
         {listing.vendor.businessName} · {listing.vendor.address}
+        {avgRating !== null && (
+          <>
+            {" "}
+            · ★ {avgRating.toFixed(1)} ({vendorReviews.length})
+          </>
+        )}
       </p>
 
       {listing.description && (
@@ -87,6 +104,25 @@ export default async function ListingDetailPage({
             ? "This listing is no longer available."
             : "Log in with a consumer account to buy this listing."}
         </p>
+      )}
+
+      {recentReviews.length > 0 && (
+        <div className="mt-10">
+          <h2 className="text-lg font-medium text-neutral-900">Reviews</h2>
+          <ul className="mt-4 flex flex-col gap-3">
+            {recentReviews.map((review) => (
+              <li key={review.id} className="rounded-md border border-neutral-200 p-3">
+                <p className="text-sm font-medium text-amber-600">
+                  {"★".repeat(review.rating)}
+                  {"☆".repeat(5 - review.rating)}
+                </p>
+                {review.comment && (
+                  <p className="mt-1 text-sm text-neutral-700">{review.comment}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );

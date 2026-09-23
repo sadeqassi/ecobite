@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { auth } from "@/lib/auth";
 import { formatCents, formatWindow } from "@/lib/format";
 import { cancelListingAction } from "@/lib/actions/listings";
+import { markOrderFulfilledAction } from "@/lib/actions/fulfillment";
 
 export default async function VendorDashboard() {
   const session = await auth();
@@ -25,6 +26,8 @@ export default async function VendorDashboard() {
     ? await db.query.orders.findMany({
         where: (o, { and, inArray, eq }) =>
           and(inArray(o.listingId, listingIds), eq(o.status, "PAID")),
+        with: { listing: true, consumer: true },
+        orderBy: (o, { asc }) => [asc(o.createdAt)],
       })
     : [];
 
@@ -62,6 +65,40 @@ export default async function VendorDashboard() {
         <StatCard label="Items rescued" value={String(totalRescuedUnits)} />
         <StatCard label="Revenue (after fee)" value={formatCents(totalRevenueCents)} />
       </div>
+
+      {paidOrders.length > 0 && (
+        <>
+          <h2 className="mt-10 text-lg font-medium text-neutral-900">
+            Awaiting pickup
+          </h2>
+          <ul className="mt-4 flex flex-col gap-3">
+            {paidOrders.map((order) => (
+              <li
+                key={order.id}
+                className="flex items-center justify-between rounded-md border border-neutral-200 p-4"
+              >
+                <div>
+                  <p className="font-medium text-neutral-900">{order.listing.title}</p>
+                  <p className="text-sm text-neutral-500">
+                    {order.consumer.email} · {order.quantity}× ·{" "}
+                    {formatWindow(order.listing.pickupStart, order.listing.pickupEnd)}
+                  </p>
+                </div>
+                <form
+                  action={async () => {
+                    "use server";
+                    await markOrderFulfilledAction(order.id);
+                  }}
+                >
+                  <button className="rounded-md border border-green-700 px-3 py-1.5 text-sm font-medium text-green-700">
+                    Mark picked up
+                  </button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
 
       <h2 className="mt-10 text-lg font-medium text-neutral-900">
         Your listings
