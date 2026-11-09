@@ -1,175 +1,216 @@
 # EcoBite
 
-Phase 1 core marketplace loop, per the BRD (v2.1): vendor and consumer
-accounts, surplus listings, geolocation-based browsing, and Stripe
-checkout. Vendor verification, ratings & reviews, and the dispute
-workflow (FR-05/06/07 in the BRD) are **not built yet** — this is the
-"core marketplace loop first" pass; those are the next slice of work.
+A marketplace for surplus food in the UK. Local food businesses list
+end-of-day surplus at a discount, consumers nearby buy it and collect it
+in a pickup window.
+
+**Where things stand:** the platform is being built out, phase by phase,
+per [LAUNCH_PLAN.md](LAUNCH_PLAN.md) (the source of truth for scope and
+order). It will launch on our own domain and server. The Vercel
+deployment (ecobite-lime.vercel.app) is a **demo of the idea only**, not
+production. Code stays host-portable: no Vercel-only services.
+
+## What's built
+
+- **Accounts:** email + password signup/login for consumers and vendors
+  (NextAuth v5, credentials, JWT sessions). Admins are created with
+  `npm run admin:create` (see below), never through signup.
+- **Listings:** vendors post surplus with price, quantity and a pickup
+  window; consumers browse by distance from their location.
+- **Checkout:** Stripe Checkout. Stock is reserved atomically when
+  checkout starts and released if the session expires
+  (`checkout.session.completed` / `checkout.session.expired` webhooks,
+  every event recorded in `payment_events`). The platform is merchant of
+  record for now; vendor payouts via Stripe Connect come in Phase 7.
+- **Pickup:** vendors mark orders picked up; a daily job emails pickup
+  reminders (Resend, optional).
+- **Vendor verification:** vendors upload documents (stored privately in
+  Postgres, served only via short-lived signed URLs); admins approve or
+  reject with a note at `/admin/verifications`. *Enforcement (unverified
+  vendors can't sell) lands in Phase 1.*
+- **Trust:** consumers review orders once pickup is confirmed, and can
+  open a dispute on a paid or picked-up order; admins resolve disputes at
+  `/admin/disputes`.
 
 ## Stack
 
-- **Next.js 16** (App Router, TypeScript, Turbopack) — chosen so one repo
-  deploys to Vercel with no separate backend to host.
-- **Drizzle ORM** + **Postgres** (via `pg`/`node-postgres`) for both local
-  dev and production — one driver, one dialect, no local/prod schema drift.
-  Prisma was tried first but its CLI needs to download engine binaries
-  from `binaries.prisma.sh` at install/migrate time — blocked in this
-  sandbox's network, and a real risk anywhere with a locked-down
-  outbound allowlist (corporate networks, some CI runners). Drizzle is
-  pure TypeScript, so it has no equivalent failure mode.
-- **NextAuth v5** (Credentials provider, JWT sessions) for auth.
-- **Stripe Checkout** for payment — the platform is merchant of record
-  for now; see "Vendor payouts" below for what changes when that's not
-  good enough anymore.
-- **Tailwind CSS v4** for styling.
+- **Next.js 16** (App Router, TypeScript). This version has breaking
+  changes from older Next.js; read `node_modules/next/dist/docs/` before
+  touching framework APIs. Route protection lives in `proxy.ts` (Next
+  16's replacement for `middleware.ts`).
+- **Postgres** via **Drizzle ORM** (`pg` driver) in every environment.
+- **Stripe** Checkout, **Resend** (plain `fetch`, no SDK) for email,
+  **Tailwind CSS v4**.
+- **Node 26 LTS**, pinned in `.nvmrc` and `package.json` `engines`.
 
 ## Local setup
 
-Needs a Postgres database to connect to. Easiest zero-install option —
-a real embedded Postgres ([PGlite](https://pglite.dev)) that runs as a
-plain Node process on `localhost:5432`, no Docker/Homebrew/admin rights
-needed:
+Needs Node 26 (`nvm use` picks it up from `.nvmrc`) and a Postgres
+database. The zero-install option is the embedded dev database
+([PGlite](https://pglite.dev)), a real Postgres running as a Node process
+on `localhost:5432`, with no Docker or admin rights needed:
 
 ```bash
 npm install
-cp .env.example .env    # if you don't already have .env — see below
-npm run db:local         # leave running in its own terminal tab
+cp .env.example .env      # then fill in AUTH_SECRET (see below)
+npm run db:local          # leave running in its own terminal
 ```
 
-Then in another terminal tab:
+In another terminal:
 
 ```bash
-npm run db:migrate      # applies the schema
-npm run db:seed         # optional: one demo vendor + listing + consumer
-npm run dev
+npm run db:migrate        # apply the schema
+npm run db:seed           # optional demo vendor, listing and consumer
+npm run dev               # http://localhost:3000
 ```
 
-(A free [Neon](https://neon.tech) project or a real local Postgres —
-`docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16`
-— work too; just point `DATABASE_URL` at either instead of running
-`db:local`.)
+`run-local.sh` does all of the above in one go and logs to
+`run-local.log`.
 
-Open http://localhost:3000. The seed script (if you ran it) creates:
+Any other Postgres works too: point `DATABASE_URL` at it, e.g.
+`docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17`.
 
-- Vendor: `vendor@demo.ecobite` / `password123` (a listing already posted)
-- Consumer: `consumer@demo.ecobite` / `password123`
+> The scripts (`db:migrate`, `db:seed`, `admin:create`) do **not** read
+> `.env`; they use whatever `DATABASE_URL` is in your shell. Never point
+> them at the demo deployment's database.
 
-Demo listing coordinates are San Francisco's Ferry Building
-(37.7955, -122.3937) — use those coordinates (or a location near them)
-when testing "Use my current location" on `/browse` if you're not
-actually there.
+### Demo data (local and test only)
+
+`npm run db:seed` creates `vendor@demo.ecobite` and
+`consumer@demo.ecobite`, both with password `password123`, plus one
+listing. It is never run by a build or deploy, and it **refuses to run
+when `NODE_ENV=production`**. The demo listing sits at San Francisco's
+Ferry Building (37.7955, -122.3937); use those coordinates when testing
+browse.
+
+### Creating an admin
+
+```bash
+ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='a-long-password' npm run admin:create
+# or: npm run admin:create -- --email you@example.com --password '...' --name "Your Name"
+```
+
+The env form keeps the password out of shell history. The same email and
+password rules as signup apply. If the email already belongs to a
+consumer account, add `--promote` to make it an admin (its password is
+left unchanged). Vendor accounts are never promoted, so use a separate
+email. The script prints which database it wrote to.
 
 ### Environment variables
 
-`.env` (already present with working local defaults except Stripe):
-
-| Variable | Required for | Notes |
+| Variable | Needed for | Notes |
 |---|---|---|
-| `DATABASE_URL` | everything | A `postgresql://` connection string, same shape locally and in production. |
-| `AUTH_SECRET` | everything | Generate a real one for anything beyond local dev: `openssl rand -base64 32`. |
-| `STRIPE_SECRET_KEY` | checkout | From the [Stripe test dashboard](https://dashboard.stripe.com/test/apikeys). |
-| `STRIPE_WEBHOOK_SECRET` | checkout | From `stripe listen` (below) locally, or your webhook endpoint's settings in production. |
-| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | — | Not currently used (Checkout redirects server-side) but included for a future embedded/Elements flow. |
-| `NEXT_PUBLIC_APP_URL` | checkout | Used to build Stripe's success/cancel redirect URLs. |
+| `DATABASE_URL` | everything | `postgresql://` connection string. |
+| `AUTH_SECRET` | everything | Session signing and signed document URLs. `openssl rand -base64 32`. |
+| `NEXT_PUBLIC_APP_URL` | checkout | Base for Stripe success/cancel URLs. |
+| `STRIPE_SECRET_KEY` | checkout | Test keys from the [Stripe dashboard](https://dashboard.stripe.com/test/apikeys). Browsing works without it. |
+| `STRIPE_WEBHOOK_SECRET` | checkout | From `stripe listen` locally, or the endpoint's settings when deployed. |
+| `CRON_SECRET` | scheduled jobs | Required by `/api/cron/*`; without it every cron call gets 401. See below. |
+| `RESEND_API_KEY` | email | Optional. Without it emails are skipped and logged in `notification_log`. |
+| `NOTIFICATIONS_FROM_EMAIL` | email | Optional sender, default `EcoBite <onboarding@resend.dev>`. |
+| `PICKUP_REMINDER_LOOKAHEAD_HOURS` | reminders | Optional, default 30. |
+| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | — | Not used yet (Checkout redirects server-side). |
 
-### Testing the Stripe checkout flow locally
+### Testing a purchase with Stripe locally
 
-Browsing and vendor listing management work with no Stripe keys at all.
-To exercise an actual purchase:
+1. Set `STRIPE_SECRET_KEY` to a test-mode key.
+2. Run `stripe listen --forward-to localhost:3000/api/stripe/webhook`
+   with the [Stripe CLI](https://docs.stripe.com/stripe-cli) and set the
+   printed `whsec_...` as `STRIPE_WEBHOOK_SECRET`.
+3. Restart `npm run dev`, log in as a consumer, buy a listing with test
+   card `4242 4242 4242 4242`. The webhook marks the order `PAID`.
 
-1. Get test-mode keys from the [Stripe dashboard](https://dashboard.stripe.com/test/apikeys), set `STRIPE_SECRET_KEY`.
-2. Install the [Stripe CLI](https://docs.stripe.com/stripe-cli), then:
-   ```bash
-   stripe listen --forward-to localhost:3000/api/stripe/webhook
-   ```
-   This prints a `whsec_...` value — set it as `STRIPE_WEBHOOK_SECRET`.
-3. Restart `npm run dev`, log in as a consumer, buy a listing, pay with
-   Stripe's [test card](https://docs.stripe.com/testing) `4242 4242 4242 4242`.
-4. The webhook marks the order `PAID` and decrements the listing's
-   available quantity — confirm in the vendor dashboard.
+## Tests
 
-## What's deliberately not built yet
+```bash
+npm test          # fast tier, plus the Postgres tier if TEST_DATABASE_URL is set
+npm run test:fast # fast tier only
+npm run test:pg   # real-Postgres tier only (needs TEST_DATABASE_URL)
+npm run test:watch
+```
 
-Per the BRD's "core marketplace loop first" scoping:
+Two tiers (Vitest, config in `vitest.config.mts`):
 
-- **Vendor payouts.** Stripe Checkout currently charges the consumer with
-  the platform as merchant of record; the vendor's cut is tracked in
-  `orders.amountCents - orders.commissionCents` but not actually paid
-  out. Real payouts need [Stripe Connect](https://docs.stripe.com/connect)
-  (Standard or Express accounts) — vendors onboard a Connect account at
-  signup, and Checkout Sessions get `payment_intent_data.transfer_data`
-  pointing at it. This is a real scope of work, not a config flag — plan
-  a follow-up pass for it before taking real vendor payments.
-- **FR-05 Vendor verification** (business license / food-handler cert
-  upload + review) — the `vendor_profiles.verified` column exists and
-  defaults to `false` so nothing needs a migration when this is built,
-  but there's no UI or review flow yet.
-- **FR-06 Ratings & reviews** and **FR-07 Dispute resolution** — no
-  tables or UI yet.
-- **Phase 2** (pantry tracker, recipe engine, EcoBite+, affiliate links)
-  — out of scope per the BRD's Phase 1/Phase 2 split.
+- **Fast** (`*.test.ts`): `@/db` is replaced by an in-memory PGlite
+  database, fresh for each test file, built by running the real
+  `drizzle/` migrations. Needs nothing beyond `npm install`.
+- **Real Postgres** (`*.pg.test.ts`): for behaviour PGlite can't show,
+  chiefly concurrency (PGlite is single-connection). Each test file gets
+  its own throwaway database on the server at `TEST_DATABASE_URL`, which
+  must be a user allowed to `CREATE DATABASE`, e.g.
+  `postgresql://postgres:postgres@127.0.0.1:5432/postgres`. Skipped with
+  a warning when the variable isn't set. CI always runs it.
 
-## Database notes
+Test data builders are in `test/helpers/factories.ts`.
 
-`npm run db:local` (PGlite) is dev-only — it's a single-process embedded
-database with no replication or backups, meant for working on this repo
-on one machine, not for anything real. Provision Postgres for production
-with Neon, Supabase, or Railway (all
-work well alongside Vercel — Neon has a one-click integration from
-Vercel's Storage tab), then set `DATABASE_URL` in Vercel's project
-settings (the Neon integration does this for you automatically).
+## CI
 
-Migrations run automatically on every Vercel deploy: `package.json`'s
-`vercel-build` script (Vercel uses this instead of `build` when it's
-present) runs `db:migrate` then the idempotent `db:seed` before `next
-build`, so a fresh production database gets its schema — and the demo
-account — the first time you deploy, with no manual migration step.
-Run `npm run db:migrate` by hand only for a database Vercel isn't
-building against (e.g. testing migrations locally before pushing).
+`.github/workflows/ci.yml` runs on every push to `main` and every PR:
+lint, `npm run typecheck` (`next typegen && tsc --noEmit`), build and the
+fast tests in one job, the real-Postgres tests against a Postgres 17
+service container in another. All secrets in CI are dummies.
 
-Drizzle's Postgres migrator tracks which migrations have run in a
-separate `drizzle` schema (a `drizzle.__drizzle_migrations` table), not
-in `public` alongside the app's tables. If you ever reset a dev database
-by dropping the `public` schema, drop the `drizzle` schema too, or
-`db:migrate` will see the old tracking row and silently skip re-creating
-your tables.
+## Database and migrations
 
-## Deploying
+- Schema lives in `src/db/schema.ts`. To change it, edit the schema then
+  run `npm run db:generate` to create a new migration in `drizzle/`.
+  Never edit an existing migration.
+- `npm run db:migrate` applies pending migrations. Drizzle tracks them in
+  a separate `drizzle` schema (`drizzle.__drizzle_migrations`); if you
+  reset a dev database by dropping `public`, drop `drizzle` too.
+- `npm run db:local` (PGlite) is for development only: one process, no
+  backups.
 
-- **App**: push to GitHub, import into [Vercel](https://vercel.com/new)
-  — zero config needed beyond environment variables.
-- **Database**: provision Postgres (Neon/Supabase/Railway) and set
-  `DATABASE_URL` in Vercel's project settings — see "Database notes"
-  above.
-- **Stripe webhook**: in the Stripe dashboard, add a production webhook
-  endpoint pointing at `https://<your-domain>/api/stripe/webhook` for
-  the `checkout.session.completed` event, and set the resulting signing
-  secret as `STRIPE_WEBHOOK_SECRET` in Vercel.
-- **`AUTH_SECRET`**: generate a fresh one for production
-  (`openssl rand -base64 32`) — don't reuse the local-dev value in `.env`.
+## Scheduled jobs
+
+`/api/cron/*` routes are plain HTTP endpoints, so any scheduler can call
+them. Each call must send `Authorization: Bearer $CRON_SECRET`, and
+requests are refused if `CRON_SECRET` isn't set.
+
+- `GET /api/cron/pickup-reminders`: emails consumers whose pickup starts
+  within the lookahead window. Each order is attempted once.
+
+On the demo, Vercel Cron calls it daily (`vercel.json`) and sends the
+header automatically once `CRON_SECRET` is set in the project's
+environment variables. On our own server this will be system cron (or
+similar) running something like
+`curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://<domain>/api/cron/pickup-reminders`.
+
+## The Vercel demo
+
+- `vercel-build` runs `db:migrate` then `next build`. It never seeds.
+- Its environment needs `DATABASE_URL`, `AUTH_SECRET`, the Stripe keys
+  and `CRON_SECRET`.
+- It is not the production target; don't spend effort protecting or
+  migrating its data.
+
+Production deployment (Docker, our own domain, backups, monitoring) is
+Phase 8 of the launch plan.
 
 ## Project structure
 
 ```
 src/
-  app/                  # routes (App Router)
-    browse/             # consumer geolocation feed
-    listings/[id]/      # listing detail + buy form
-    vendor/             # vendor dashboard + new-listing form
-    login/, signup/     # auth pages
-    api/auth/, api/stripe/webhook/
-  components/           # shared UI (Nav)
-  db/
-    schema.ts           # Drizzle schema + relations
-    index.ts            # DB client
+  app/                    # routes (App Router)
+    browse/, listings/[id]/, orders/, dashboard/
+    vendor/               # vendor dashboard, new listing, verification
+    admin/                # verification review, disputes
+    login/, signup/
+    api/auth/, api/stripe/webhook/, api/vendor-documents/[id]/, api/cron/
+  components/             # shared UI
+  db/                     # schema.ts (Drizzle schema), index.ts (client)
   lib/
-    actions/            # Server Actions (auth, listings, checkout)
-    auth.ts              # NextAuth config
-    queries.ts            # geolocation listing search
-    geo.ts, format.ts, validation.ts, stripe.ts
-proxy.ts                # route protection (Next 16's replacement for middleware.ts)
+    actions/              # Server Actions (each re-checks session and role)
+    inventory.ts          # atomic stock reservation and release
+    cron-auth.ts          # CRON_SECRET check for /api/cron/*
+    password.ts, validation.ts, auth.ts, email.ts, document-signing.ts, ...
+proxy.ts                  # route-level auth redirects
 scripts/
-  migrate.mjs           # applies drizzle/ migrations to dev.db
-  seed.ts               # demo data
-drizzle/                # generated SQL migrations
+  migrate.mjs             # apply drizzle/ migrations to DATABASE_URL
+  seed.ts                 # demo data (refuses in production)
+  create-admin.ts         # admin bootstrap
+  local-db.mjs            # embedded dev Postgres
+  lib/                    # testable logic behind the scripts
+test/                     # Vitest setup files and helpers
+drizzle/                  # generated SQL migrations (committed)
 ```

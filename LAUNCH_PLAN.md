@@ -19,13 +19,13 @@ Target market: **United Kingdom**. Goal: build the full platform properly, then 
 
 ## Phase 0 — Foundation (small, do first)
 
-- [ ] Pin Node: `.nvmrc` + `"engines"` in package.json (Node 24 LTS unless there's a reason for 26). Install the same version locally.
-- [ ] CI: `.github/workflows/ci.yml` on push + PR: `npm ci`, lint, `typecheck` (`tsc --noEmit`, new script), build. Dummy secrets only.
-- [ ] Test harness: Vitest + PGlite fast tier (fresh DB per file, real migrations, `@/db` mocked); real-Postgres concurrency tier that runs in CI (Postgres service container) and locally only when `TEST_DATABASE_URL` is set. Add `npm test`.
-- [ ] Seed is local/test only: remove it from the build script; seed refuses to run when `NODE_ENV=production`.
-- [ ] Admin bootstrap: `scripts/create-admin.ts` (email + password from CLI args/env). Today there's no way to create an ADMIN except raw SQL.
-- [ ] Cron route requires `CRON_SECRET` (remove the spoofable user-agent fallback). Route stays a plain authenticated HTTP endpoint so any scheduler can call it (Vercel Cron now, system cron / scheduler on our server later).
-- [ ] Rewrite README: it still says verification/reviews/disputes aren't built, and `migrate.mjs` mentions `dev.db` (SQLite leftover).
+- [x] Pin Node: `.nvmrc` + `"engines"` in package.json (Node 24 LTS unless there's a reason for 26). Install the same version locally.
+- [x] CI: `.github/workflows/ci.yml` on push + PR: `npm ci`, lint, `typecheck` (`tsc --noEmit`, new script), build. Dummy secrets only.
+- [x] Test harness: Vitest + PGlite fast tier (fresh DB per file, real migrations, `@/db` mocked); real-Postgres concurrency tier that runs in CI (Postgres service container) and locally only when `TEST_DATABASE_URL` is set. Add `npm test`.
+- [x] Seed is local/test only: remove it from the build script; seed refuses to run when `NODE_ENV=production`.
+- [x] Admin bootstrap: `scripts/create-admin.ts` (email + password from CLI args/env). Today there's no way to create an ADMIN except raw SQL.
+- [x] Cron route requires `CRON_SECRET` (remove the spoofable user-agent fallback). Route stays a plain authenticated HTTP endpoint so any scheduler can call it (Vercel Cron now, system cron / scheduler on our server later).
+- [x] Rewrite README: it still says verification/reviews/disputes aren't built, and `migrate.mjs` mentions `dev.db` (SQLite leftover).
 
 **Done when:** CI is green on main, `npm test` runs, builds never seed, an admin can be created with one command.
 
