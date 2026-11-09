@@ -7,7 +7,7 @@
  * NODE_ENV=production so it can't plant known-password accounts in a
  * real database.
  */
-import bcrypt from "bcryptjs";
+import { hashPassword } from "../../src/lib/password";
 import { eq } from "drizzle-orm";
 import { db } from "../../src/db";
 import { listings, users, vendorProfiles } from "../../src/db/schema";
@@ -18,7 +18,7 @@ export const DEMO_PASSWORD = "password123";
 
 export class SeedRefusedError extends Error {}
 
-export function assertSeedAllowed(env: NodeJS.ProcessEnv = process.env) {
+export function assertSeedAllowed(env: Record<string, string | undefined> = process.env) {
   if (env.NODE_ENV === "production") {
     throw new SeedRefusedError(
       "Refusing to seed: NODE_ENV=production. The demo seed creates accounts " +
@@ -29,11 +29,11 @@ export function assertSeedAllowed(env: NodeJS.ProcessEnv = process.env) {
 
 export async function seedDemoData(
   log: (msg: string) => void = console.log,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Record<string, string | undefined> = process.env,
 ) {
   assertSeedAllowed(env);
 
-  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
+  const passwordHash = await hashPassword(DEMO_PASSWORD);
 
   let vendorUser = await db.query.users.findFirst({
     where: eq(users.email, DEMO_VENDOR_EMAIL),
