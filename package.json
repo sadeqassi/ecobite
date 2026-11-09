@@ -12,7 +12,11 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node scripts/migrate.mjs",
     "db:seed": "tsx scripts/seed.ts",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run",
+    "test:fast": "vitest run --project fast",
+    "test:pg": "vitest run --project pg",
+    "test:watch": "vitest --project fast"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -39,7 +43,8 @@
     "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
     "tsx": "^4.23.13",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^5.1.0"
   },
   "allowScripts": {
     "esbuild@0.18.20": true,
