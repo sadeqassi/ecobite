@@ -1,10 +1,18 @@
 import { z } from "zod";
 
+// Shared account field rules — used by signup and by scripts/create-admin.ts
+// so an admin account can never be created with weaker rules than a user.
+export const nameField = z.string().trim().min(1, "Name is required").max(120);
+export const emailField = z.email("Enter a valid email");
+export const passwordField = z
+  .string()
+  .min(8, "Password must be at least 8 characters");
+
 export const signupSchema = z
   .object({
-    name: z.string().trim().min(1, "Name is required").max(120),
-    email: z.email("Enter a valid email"),
-    password: z.string().min(8, "Password must be at least 8 characters"),
+    name: nameField,
+    email: emailField,
+    password: passwordField,
     role: z.enum(["CONSUMER", "VENDOR"]),
     // Vendor-only fields — validated conditionally below.
     businessName: z.string().trim().max(160).optional(),

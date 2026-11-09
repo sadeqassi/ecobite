@@ -16,7 +16,8 @@
     "test": "vitest run",
     "test:fast": "vitest run --project fast",
     "test:pg": "vitest run --project pg",
-    "test:watch": "vitest --project fast"
+    "test:watch": "vitest --project fast",
+    "admin:create": "tsx scripts/create-admin.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

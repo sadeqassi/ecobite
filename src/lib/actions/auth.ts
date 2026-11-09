@@ -1,11 +1,11 @@
 "use server";
 
-import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { AuthError } from "next-auth";
 import { db } from "@/db";
 import { users, vendorProfiles } from "@/db/schema";
 import { signIn } from "@/lib/auth";
+import { hashPassword } from "@/lib/password";
 import { loginSchema, signupSchema } from "@/lib/validation";
 
 export type ActionResult = { error: string } | never;
@@ -37,7 +37,7 @@ export async function signupAction(
     return { error: "An account with that email already exists" };
   }
 
-  const passwordHash = await bcrypt.hash(data.password, 10);
+  const passwordHash = await hashPassword(data.password);
 
   const [user] = await db
     .insert(users)
