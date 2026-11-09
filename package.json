@@ -11,7 +11,8 @@
     "db:local": "node scripts/local-db.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node scripts/migrate.mjs",
-    "db:seed": "tsx scripts/seed.ts"
+    "db:seed": "tsx scripts/seed.ts",
+    "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
