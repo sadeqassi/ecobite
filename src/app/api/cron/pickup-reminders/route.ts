@@ -1,5 +1,6 @@
 import { and, eq, gte, isNull, lte } from "drizzle-orm";
 import { db } from "@/db";
+import { isAuthorizedCronRequest } from "@/lib/cron-auth";
 import { orders, listings, vendorProfiles, users, notificationLog } from "@/db/schema";
 import { sendPickupReminderEmail } from "@/lib/email";
 import { formatWindow } from "@/lib/format";
@@ -14,22 +15,8 @@ import { formatWindow } from "@/lib/format";
 // reminder.
 const LOOKAHEAD_HOURS = Number(process.env.PICKUP_REMINDER_LOOKAHEAD_HOURS ?? 30);
 
-// Soft auth: if CRON_SECRET is set (Vercel's own convention — it attaches
-// `Authorization: Bearer $CRON_SECRET` automatically to cron-triggered
-// requests when that env var exists), require it. Otherwise fall back to
-// checking Vercel's cron user-agent — not tamper-proof, but keeps this
-// route from needing a new required secret; setting CRON_SECRET later
-// tightens this with zero code changes.
-function isAuthorized(request: Request): boolean {
-  const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret) {
-    return request.headers.get("authorization") === `Bearer ${cronSecret}`;
-  }
-  return (request.headers.get("user-agent") ?? "").includes("vercel-cron");
-}
-
 export async function GET(request: Request) {
-  if (!isAuthorized(request)) {
+  if (!isAuthorizedCronRequest(request)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
